@@ -1,0 +1,1 @@
+# Auto-spawn-protect

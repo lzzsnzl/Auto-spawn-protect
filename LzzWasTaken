@@ -1,0 +1,817 @@
+local env = (typeof(getgenv) == "function" and getgenv()) or _G
+if type(env.__DUSEKKAR_AP_UNLOAD) == "function" then pcall(env.__DUSEKKAR_AP_UNLOAD) end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local Stats = game:GetService("Stats")
+local Workspace = game:GetService("Workspace")
+
+local lp = Players.LocalPlayer
+if not lp then return end
+
+local ICON_ID = "rbxthumb://type=Asset&id=91075289065325&w=150&h=150"
+local ABILITY = "SpawnProtection"
+local HITBOX_SIZE = Vector3.new(6.2, 6.5, 8.5)
+local SHIELD_BREAK_ID = "72368725251506"
+
+local KILLER_DMG = { coolkid = 26.5, slasher = 20, johndoe = 28, azure = 22, noli = 25, ["1x1x1x1"] = 20, guest666 = 20, sixer = 20, nosferatu = 24 }
+local KILLER_WINDUP = { coolkid = 0.30, slasher = 0.30, johndoe = 0.40, azure = 0.35, noli = 0.35, ["1x1x1x1"] = 0.40, guest666 = 0.35, sixer = 0.35, nosferatu = 0.35 }
+local PRIORITY = { Elliot = true, Builderman = true, Dusekkar = true, Shedletsky = true, Guest1337 = true, Chance = true, TwoTime = true }
+local PROJ_KEYS = { "shockwave", "voidstar", "sword", "projectile", "corrupt", "entanglement", "infection", "nova", "spike", "shadow", "bat" }
+local DOT_ATTRS = { "Poisoned", "Bleeding", "Hemorrhage", "Hemmorhage", "Burning" }
+local HIT_TIMES = {}
+
+local function toSet(str)
+	local t = {}
+	for id in str:gmatch("%d+") do t[id] = true end
+	return t
+end
+
+local ATTACK_ANIMS = toSet("87259391926321,140703210927645,136007065400978,129843313690921,86709774283672,108807732150251,138040001965654,86096387000557,96959123077498,72722244508749,99625520747974,72182155407310,95802026624883,87547792346658,88557287105521,82605295530067,115706752305794,98105697395689,88287038085804,100926346851492,140671644163156,120748030255574,82036084568393,123548100869928,127040663332045,100725497418533,89448354637442,114159864966636,128647082364719,111415926592375,144729402831182,149382754027381,152406193748293,155783209463712,158934728164927,161204837592841,164527384912036,167849203748192,170284936182745,173562849103728,176849203718492,179284736192845,182563748192037,185849273618492,188284736192845,191562849103728,102228729296384,140242176732868,112809109188560,136323728355613,115026634746636,84116622032112,108907358619313,127793641088496,86174610237192,95079963655241,101199185291628,119942598489800,84307400688050,113037804008732,105200830849301,75330693422988,82221759983649,81702359653578,108610718831698,112395455254818,109431876587852,109348678063422,85853080745515,98733709078792,105840448036441,114742322778642,105415540898010,106300477136129,80516583309685,116581754553533,71834552297085,119583605486352,117173212095661,104910828105172,79980897195554,116527305931161,131406927389838,94317217837143,121954639447247,128856426573270,131123355704017,107444859834748,133709029886490")
+local ATTACK_SOUNDS = toSet("102228729296384,140242176732868,112809109188560,136323728355613,115026634746636,84116622032112,108907358619313,127793641088496,86174610237192,95079963655241,101199185291628,119942598489800,84307400688050,113037804008732,105200830849301,75330693422988,82221759983649,81702359653578,108610718831698,112395455254818,109431876587852,109348678063422,85853080745515,98733709078792,105840448036441,114742322778642,105415540898010,106300477136129,80516583309685,116581754553533,71834552297085,119583605486352,117173212095661,104910828105172,79980897195554,116527305931161,131406927389838,94317217837143,121954639447247,128856426573270,131123355704017,107444859834748,133709029886490")
+
+local enabled, unloaded = true, false
+local conns, killerWatchers, survWatchers, projectiles, espMap, pendingAttacks = {}, {}, {}, {}, {}, {}
+local killerCache = setmetatable({}, { __mode = "k" })
+local lastProt = setmetatable({}, { __mode = "k" })
+
+local survFolder, killFolder = nil, nil
+local hbConn, charAttrConn, charAncConn = nil, nil, nil
+local activeChar, activeRoot, activeHum = nil, nil, nil
+local pendingTarget, pendingExpire, pendingCast, curProt = nil, 0, nil, nil
+local holdUntil, nextCastAt, flashUntil, blockedUntil, cdUntil = 0, 0, 0, 0, 0
+local guiCD, guiCDAt, cachedPing, lastPingAt, savedCount = 0, 0, 0.06, 0, 0
+
+local losParams = RaycastParams.new()
+losParams.FilterType = Enum.RaycastFilterType.Exclude
+losParams.IgnoreWater = true
+
+local boxParams = OverlapParams.new()
+boxParams.FilterType = Enum.RaycastFilterType.Include
+boxParams.BruteForceAllSlow = true
+boxParams.MaxParts = 8
+
+local Network, RemoteEvent
+pcall(function()
+	local m = ReplicatedStorage:WaitForChild("Modules", 10):WaitForChild("Network", 10):WaitForChild("Network", 10)
+	Network = require(m)
+	RemoteEvent = m:FindFirstChildOfClass("RemoteEvent")
+end)
+
+local function addConn(c)
+	if c then conns[#conns + 1] = c end
+	return c
+end
+
+local function norm(s)
+	return tostring(s or ""):lower():gsub("0", "o"):gsub("[^%w]", "")
+end
+
+task.spawn(function()
+	local kf = ReplicatedStorage:FindFirstChild("Assets") and ReplicatedStorage.Assets:FindFirstChild("Killers")
+	if not kf then return end
+	for _, folder in ipairs(kf:GetChildren()) do
+		local mod = folder:FindFirstChild("Config")
+		if mod and mod:IsA("ModuleScript") then
+			local ok, cfg = pcall(require, mod)
+			if ok and type(cfg) == "table" then
+				local key = norm(cfg.DisplayName or folder.Name)
+				local dmg = cfg.StabDamage or cfg.SlashDamage or cfg.SwingDamage or cfg.AttackDamage or cfg.Damage
+				local wu = cfg.StabWindup or cfg.SlashWindup or cfg.SwingWindup or cfg.AttackWindup or cfg.Windup
+				for k in pairs(KILLER_DMG) do
+					if key:find(k, 1, true) then
+						if type(dmg) == "number" and dmg > 0 then KILLER_DMG[k] = dmg end
+						if type(wu) == "number" and wu > 0 then KILLER_WINDUP[k] = wu end
+						break
+					end
+				end
+				if type(cfg.Animations) == "table" and type(wu) == "number" and wu > 0 then
+					for an, aid in pairs(cfg.Animations) do
+						local l = tostring(an):lower()
+						if l:find("slash") or l:find("stab") or l:find("swing") or l:find("attack") or l:find("m1") then
+							local id = tostring(aid):match("%d+")
+							if id then ATTACK_ANIMS[id] = true; HIT_TIMES[id] = wu end
+						end
+					end
+				end
+			end
+		end
+	end
+end)
+
+local function getPing()
+	local now = os.clock()
+	if now - lastPingAt >= 0.3 then
+		lastPingAt = now
+		local ok, ms = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+		if ok and type(ms) == "number" and ms == ms then
+			cachedPing = math.clamp(ms / 1000, 0.02, 0.35)
+		else
+			local ok2, sec = pcall(function() return lp:GetNetworkPing() end)
+			if ok2 and type(sec) == "number" and sec == sec then cachedPing = math.clamp(sec, 0.02, 0.35) end
+		end
+	end
+	return cachedPing
+end
+
+local function isLocalDusekkar(char)
+	if not char or not char.Parent or not survFolder or char.Parent ~= survFolder then return false end
+	return tostring(char:GetAttribute("ActorDisplayName") or char:GetAttribute("CharacterName") or char.Name) == "Dusekkar"
+end
+
+local function isStunned(k)
+	if k:GetAttribute("Stunned") == true then return true end
+	local sm = k:FindFirstChild("SpeedMultipliers")
+	local sv = sm and sm:FindFirstChild("Stunned")
+	return sv and sv:IsA("NumberValue") and sv.Value <= 0.01 or false
+end
+
+local function getKillerInfo(k)
+	local info = killerCache[k]
+	if not info then
+		local n = norm(k:GetAttribute("ActorDisplayName") or k:GetAttribute("CharacterName") or k.Name)
+		for key, dmg in pairs(KILLER_DMG) do
+			if n:find(key, 1, true) then
+				info = { dmg = dmg, kind = key, wu = KILLER_WINDUP[key] or 0.35 }
+				killerCache[k] = info
+				break
+			end
+		end
+		if not info then return 25, "other", 0.35 end
+	end
+	return info.dmg * (tonumber(k:GetAttribute("DamageMultiplier")) or 1), info.kind, info.wu
+end
+
+local function isRealSurvivor(m)
+	if not m or not m:IsA("Model") then return false end
+	if Players:GetPlayerFromCharacter(m) then return true end
+	local u = m:GetAttribute("Username")
+	return type(u) == "string" and Players:FindFirstChild(u) ~= nil
+end
+
+local function effHP(m, hum)
+	local hp = hum.Health + (tonumber(hum:GetAttribute("Overhealth")) or tonumber(m:GetAttribute("Overhealth")) or 0)
+	local w = tonumber(m:GetAttribute("Weakness")) or 0
+	return w > 0 and hp / (1 + w * 0.2) or hp
+end
+
+local function incomingMult(m)
+	local f = m:FindFirstChild("ResistanceMultipliers")
+	if not f then return 1 end
+	local mult = 1
+	for _, v in ipairs(f:GetChildren()) do
+		if v:IsA("NumberValue") and v.Value > 0 then mult *= v.Value end
+	end
+	return math.clamp(mult, 0.05, 3)
+end
+
+local function hasDoT(m)
+	for i = 1, #DOT_ATTRS do
+		local v = m:GetAttribute(DOT_ATTRS[i])
+		if v and v ~= false and v ~= 0 then return true end
+	end
+	return false
+end
+
+local function isFacing(myPos, tPos)
+	local cam = Workspace.CurrentCamera
+	if not cam then return false end
+	local _, onScreen = cam:WorldToViewportPoint(tPos)
+	if not onScreen then return false end
+	local toT = tPos - cam.CFrame.Position
+	if toT.Magnitude < 0.01 then return true end
+	return cam.CFrame.LookVector:Dot(toT.Unit) >= ((tPos - myPos).Magnitude <= 30 and 0 or 0.45)
+end
+
+local function hasLOS(a, b)
+	local ex = { Workspace:FindFirstChild("Players"), Workspace:FindFirstChild("Hitboxes"), Workspace:FindFirstChild("Ragdolls"), Workspace:FindFirstChild("Misc") }
+	losParams.FilterDescendantsInstances = ex
+	local orig, dir = a + Vector3.new(0, 1.5, 0), (b + Vector3.new(0, 1.2, 0)) - (a + Vector3.new(0, 1.5, 0))
+	if dir.Magnitude < 1 then return true end
+	for _ = 1, 3 do
+		local res = Workspace:Raycast(orig, dir, losParams)
+		if not res then return true end
+		local h = res.Instance
+		if not h.CanCollide or h.Transparency >= 0.9 then
+			ex[#ex + 1] = h
+			losParams.FilterDescendantsInstances = ex
+		else
+			return false
+		end
+	end
+	return false
+end
+
+local function scoreOf(m, hp, dist)
+	local role = tostring(m:GetAttribute("ActorDisplayName") or m.Name)
+	return (PRIORITY[role] and -8 or 0) + hp * 2 + dist
+end
+
+local function oneHitInfo(m, myChar, myRoot, dmg, checkView)
+	if not m or m == myChar or not isRealSurvivor(m) then return false end
+	local hum = m:FindFirstChildOfClass("Humanoid")
+	local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
+	if not hum or hum.Health <= 0 or not root or root.Anchored then return false end
+	if m:GetAttribute("Protecting") or m:GetAttribute("Protected") then return false end
+	local prev = lastProt[m]
+	if prev and (os.clock() - prev) < 30.2 then return false end
+	if (root.Position - myRoot.Position).Magnitude > 93 then return false end
+	local hp = effHP(m, hum)
+	if hp > dmg * incomingMult(m) then return false end
+	if checkView and not isFacing(myRoot.Position, root.Position) then return false end
+	return true, root, hp
+end
+
+local function clearESP()
+	for m, hl in pairs(espMap) do
+		if hl then pcall(function() hl:Destroy() end) end
+		espMap[m] = nil
+	end
+end
+
+local function updateESP(myChar, myRoot, maxDmg)
+	if not enabled or not survFolder or not myChar or not myRoot or maxDmg <= 0 then clearESP(); return 0 end
+	local keep, count = {}, 0
+	for _, s in ipairs(survFolder:GetChildren()) do
+		if oneHitInfo(s, myChar, myRoot, maxDmg, false) then
+			count += 1
+			keep[s] = true
+			if not espMap[s] or not espMap[s].Parent then
+				local hl = Instance.new("Highlight")
+				hl.Name = "DusekAP_ESP"
+				hl.FillColor = Color3.fromRGB(0, 210, 255)
+				hl.OutlineColor = Color3.fromRGB(0, 225, 255)
+				hl.FillTransparency = 0.88
+				hl.OutlineTransparency = 0.15
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				hl.Adornee = s
+				hl.Parent = s
+				espMap[s] = hl
+			end
+		end
+	end
+	for m, hl in pairs(espMap) do
+		if not keep[m] or not m.Parent then
+			if hl then pcall(function() hl:Destroy() end) end
+			espMap[m] = nil
+		end
+	end
+	return count
+end
+
+local function getCooldown()
+	local now = os.clock()
+	if now - guiCDAt >= 0.2 then
+		guiCDAt = now
+		guiCD = 0
+		local pg = lp:FindFirstChildOfClass("PlayerGui")
+		local btnRef = pg and pg:FindFirstChild("MainUI") and pg.MainUI:FindFirstChild("AbilityContainer") and pg.MainUI.AbilityContainer:FindFirstChild(ABILITY)
+		if btnRef then
+			for _, d in ipairs(btnRef:GetDescendants()) do
+				if d:IsA("TextLabel") and d.Visible then
+					local n = tonumber(d.Text:match("%d+%.?%d*"))
+					if n and n > 0 then guiCD = n; break end
+				end
+			end
+		end
+	end
+	return math.max(guiCD, cdUntil - now, 0)
+end
+
+local okH, hui = pcall(function() return typeof(gethui) == "function" and gethui() or nil end)
+local okC, core = pcall(function() return game:GetService("CoreGui") end)
+local guiParent = (okH and hui) or (okC and core) or lp:WaitForChild("PlayerGui")
+local oldGui = guiParent:FindFirstChild("DusekAP_Toggle")
+if oldGui then oldGui:Destroy() end
+
+local sg = Instance.new("ScreenGui")
+sg.Name = "DusekAP_Toggle"
+sg.ResetOnSpawn = false
+sg.DisplayOrder = 100
+sg.Enabled = false
+sg.Parent = guiParent
+
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.fromOffset(100, 30)
+btn.Position = UDim2.new(0, 18, 0.42, 0)
+btn.BackgroundColor3 = Color3.fromRGB(35, 165, 90)
+btn.BorderSizePixel = 0
+btn.AutoButtonColor = false
+btn.ClipsDescendants = true
+btn.Text = ""
+btn.Parent = sg
+Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 15)
+local stroke = Instance.new("UIStroke", btn)
+stroke.Color, stroke.Transparency, stroke.Thickness = Color3.new(1, 1, 1), 0.55, 1.2
+
+local icon = Instance.new("ImageLabel")
+icon.Size, icon.Position = UDim2.fromOffset(20, 20), UDim2.new(0, 6, 0.5, -10)
+icon.BackgroundTransparency, icon.ScaleType, icon.Image = 1, Enum.ScaleType.Fit, ICON_ID
+icon.Parent = btn
+Instance.new("UICorner", icon).CornerRadius = UDim.new(1, 0)
+
+local btnText = Instance.new("TextLabel")
+btnText.Size, btnText.Position = UDim2.new(1, -32, 1, 0), UDim2.fromOffset(28, 0)
+btnText.BackgroundTransparency, btnText.Text = 1, "AP: ON"
+btnText.TextColor3, btnText.Font, btnText.TextSize = Color3.new(1, 1, 1), Enum.Font.GothamBold, 12
+btnText.Parent = btn
+
+local function updateUI(cd)
+	local now = os.clock()
+	if now < blockedUntil then
+		btn.BackgroundColor3, btnText.Text = Color3.fromRGB(235, 175, 25), "SAVED #" .. savedCount
+	elseif now < flashUntil then
+		btn.BackgroundColor3, btnText.Text = Color3.fromRGB(0, 195, 255), "SHIELD!"
+	elseif not enabled then
+		btn.BackgroundColor3, btnText.Text = Color3.fromRGB(175, 50, 55), "AP: OFF"
+	elseif cd > 0 then
+		btn.BackgroundColor3, btnText.Text = Color3.fromRGB(45, 95, 145), string.format("AP: %.0fs", cd)
+	else
+		btn.BackgroundColor3, btnText.Text = Color3.fromRGB(35, 165, 90), "AP: ON"
+	end
+end
+
+local getConnName, cancelConnName = lp.Name .. "DusekkarGet", lp.Name .. "DusekkarCancel"
+local origSetConn, origFireConn, origGet = nil, nil, nil
+
+local function manualTarget()
+	local cam = Workspace.CurrentCamera
+	if not activeChar or not activeRoot or not survFolder or not cam then return nil end
+	local maxPx = cam.ViewportSize.Y * 0.2
+	local ref = (UserInputService.KeyboardEnabled and not UserInputService.TouchEnabled)
+		and UserInputService:GetMouseLocation()
+		or Vector2.new(cam:WorldToViewportPoint((cam.CFrame * CFrame.new(0, 0, -500)).Position).X, cam:WorldToViewportPoint((cam.CFrame * CFrame.new(0, 0, -500)).Position).Y)
+	local best, bestPx = nil, maxPx
+	for _, m in ipairs(survFolder:GetChildren()) do
+		if m ~= activeChar and m:IsA("Model") and m.PrimaryPart and (activeRoot.Position - m.PrimaryPart.Position).Magnitude <= 95 then
+			local vp, on = cam:WorldToViewportPoint(m.PrimaryPart.Position)
+			if on then
+				local px = (Vector2.new(vp.X, vp.Y) - ref).Magnitude
+				if px <= bestPx then bestPx, best = px, m end
+			end
+		end
+	end
+	return best
+end
+
+local function bindGet(fb)
+	if not Network or type(Network.SetConnection) ~= "function" then return end
+	pcall(origSetConn or Network.SetConnection, Network, getConnName, "REMOTE_FUNCTION", function(...)
+		if not unloaded and pendingTarget and pendingTarget.Parent and os.clock() <= pendingExpire then
+			local t = pendingTarget; pendingTarget = nil; return t
+		end
+		return type(fb) == "function" and fb(...) or manualTarget()
+	end)
+end
+
+local hookFn = (typeof(hookfunction) == "function" and hookfunction) or (typeof(replaceclosure) == "function" and replaceclosure)
+if Network and hookFn then
+	if type(Network.SetConnection) == "function" then
+		pcall(function()
+			origSetConn = hookFn(Network.SetConnection, function(self, name, kind, cb)
+				if not unloaded and name == getConnName and kind == "REMOTE_FUNCTION" and type(cb) == "function" then
+					origGet = cb
+					return origSetConn(self, name, kind, function(...)
+						if not unloaded and pendingTarget and pendingTarget.Parent and os.clock() <= pendingExpire then
+							local t = pendingTarget; pendingTarget = nil; return t
+						end
+						return cb(...)
+					end)
+				end
+				return origSetConn(self, name, kind, cb)
+			end)
+		end)
+	end
+	if type(Network.FireServerConnection) == "function" then
+		pcall(function()
+			origFireConn = hookFn(Network.FireServerConnection, function(self, name, kind, ...)
+				if not unloaded and name == cancelConnName and os.clock() < holdUntil then return nil end
+				return origFireConn(self, name, kind, ...)
+			end)
+		end)
+	end
+end
+
+local function canCast(now)
+	if not enabled or not activeChar or not activeRoot or not survFolder then return false end
+	if now < nextCastAt or getCooldown() > 0 or activeChar:GetAttribute("Protecting") or pendingCast then return false end
+	local others = 0
+	for _, m in ipairs(survFolder:GetChildren()) do
+		if m ~= activeChar and m:GetAttribute("Protecting") then others += 1 end
+	end
+	return others < 2
+end
+
+local function castProtect(target)
+	local now = os.clock()
+	if not canCast(now) then return false end
+	local tRoot = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
+	if tRoot then
+		local lpPos = Vector3.new(tRoot.Position.X, activeRoot.Position.Y, tRoot.Position.Z)
+		if (lpPos - activeRoot.Position).Magnitude > 0.1 then activeRoot.CFrame = CFrame.lookAt(activeRoot.Position, lpPos) end
+	end
+	pendingTarget, pendingExpire, holdUntil = target, now + 1.5, now + 3.6
+	pendingCast, nextCastAt = { target = target, at = now }, now + 0.6
+	local ok = Network and type(Network.FireServerConnection) == "function" and pcall(Network.FireServerConnection, Network, "UseActorAbility", "REMOTE_EVENT", ABILITY)
+	if not ok and RemoteEvent then
+		pcall(function() RemoteEvent:FireServer("UseActorAbility", { buffer.fromstring("\003\015\000\000\000SpawnProtection") }) end)
+	end
+	return true
+end
+
+local function registerAttack(killer, track)
+	if unloaded or not enabled or not activeChar then return end
+	local now = os.clock()
+	local _, _, wu = getKillerInfo(killer)
+	local hitOff = wu
+	if track then
+		local ok, t = pcall(track.GetTimeOfKeyframe, track, "Hit")
+		if ok and type(t) == "number" and t > 0 then
+			hitOff = t
+		else
+			local id = track.Animation and tostring(track.Animation.AnimationId or ""):match("%d+")
+			if id and HIT_TIMES[id] then hitOff = HIT_TIMES[id] end
+		end
+	end
+	for i = 1, #pendingAttacks do
+		local a = pendingAttacks[i]
+		if a.killer == killer then
+			if track and not a.track and (now - a.at) < 0.35 then
+				a.track, a.at, a.hitOff = track, now, hitOff; return
+			elseif a.track == track or (not track and (now - a.at) < 0.25) then
+				return
+			end
+		end
+	end
+	pendingAttacks[#pendingAttacks + 1] = { killer = killer, track = track, at = now, hitOff = hitOff }
+end
+
+local function resolveStrike(kRoot, dmg, tAhead, ping)
+	local kVel = kRoot.AssemblyLinearVelocity
+	local kFlat = Vector3.new(kVel.X, 0, kVel.Z)
+	local kSpeed = kFlat.Magnitude
+	local predK = kRoot.Position + kVel * tAhead
+	local kLook = Vector3.new(kRoot.CFrame.LookVector.X, 0, kRoot.CFrame.LookVector.Z)
+	local strikeRange = math.min(20, 11.5 + kSpeed * ping)
+	local qList, pMap, best, bestSc = {}, {}, nil, math.huge
+
+	for _, s in ipairs(survFolder:GetChildren()) do
+		local ok, sRoot, hp = oneHitInfo(s, activeChar, activeRoot, dmg, true)
+		if ok then
+			local off = (sRoot.Position + sRoot.AssemblyLinearVelocity * tAhead) - predK
+			local dist = off.Magnitude
+			if dist <= 20 then
+				local sq = s:FindFirstChild("QueryHitbox") or sRoot
+				qList[#qList + 1] = sq
+				pMap[sq] = { m = s, r = sRoot, hp = hp, d = dist }
+				if dist <= strikeRange then
+					local flat = Vector3.new(off.X, 0, off.Z)
+					local aligned = dist <= 6.5 or (flat.Magnitude > 0.01 and kLook.Magnitude > 0.01 and kLook.Unit:Dot(flat.Unit) >= 0.35 and (kSpeed < 6 or kFlat.Unit:Dot(flat.Unit) >= 0.45))
+					if aligned and hasLOS(activeRoot.Position, sRoot.Position) then
+						local sc = scoreOf(s, hp, dist)
+						if sc < bestSc then bestSc, best = sc, s end
+					end
+				end
+			end
+		end
+	end
+
+	if #qList > 0 then
+		boxParams.FilterDescendantsInstances = qList
+		local fwd = kLook.Magnitude > 0.01 and kLook.Unit or Vector3.new(0, 0, -1)
+		local hits = Workspace:GetPartBoundsInBox(CFrame.lookAt(predK, predK + fwd) * CFrame.new(0, 0, -(3.5 + ping * 8)), HITBOX_SIZE, boxParams)
+		local hBest, hSc = nil, math.huge
+		for i = 1, #hits do
+			local info = pMap[hits[i]]
+			if info and hasLOS(activeRoot.Position, info.r.Position) then
+				local sc = scoreOf(info.m, info.hp, info.d) - 500
+				if sc < hSc then hSc, hBest = sc, info.m end
+			end
+		end
+		if hBest then best = hBest end
+	end
+	return best
+end
+
+local function processAttacks(now, ping)
+	if #pendingAttacks == 0 then return end
+	local lead = math.clamp(ping + 0.06, 0.08, 0.55)
+	for i = #pendingAttacks, 1, -1 do
+		local a = pendingAttacks[i]
+		local k = a.killer
+		if not k.Parent or not activeChar or isStunned(k) or (now - a.at) > 1.5 or (a.track and not a.track.IsPlaying) then
+			table.remove(pendingAttacks, i)
+		else
+			local rem = a.track and ((a.hitOff - a.track.TimePosition) / math.max(a.track.Speed, 0.01)) or (a.hitOff - (now - a.at))
+			if rem < -0.22 then
+				table.remove(pendingAttacks, i)
+			elseif rem <= lead then
+				local kRoot = k:FindFirstChild("HumanoidRootPart") or k.PrimaryPart
+				local kHum = k:FindFirstChildOfClass("Humanoid")
+				if kRoot and kHum and kHum.Health > 0 then
+					local target = resolveStrike(kRoot, getKillerInfo(k), math.max(rem, 0), ping)
+					if target and castProtect(target) then table.remove(pendingAttacks, i) end
+				end
+			end
+		end
+	end
+end
+
+local function isActionAnim(k)
+	local hum = k:FindFirstChildOfClass("Humanoid")
+	local anim = hum and hum:FindFirstChildOfClass("Animator")
+	if not anim then return false end
+	for _, tr in ipairs(anim:GetPlayingAnimationTracks()) do
+		if tr.IsPlaying and tr.Priority.Value >= Enum.AnimationPriority.Action.Value then return true end
+	end
+	return false
+end
+
+local function scanThreats(now, ping, maxDmg)
+	local best, bestSc = nil, math.huge
+	for _, k in ipairs(killFolder:GetChildren()) do
+		if not isStunned(k) then
+			local kRoot = k:FindFirstChild("HumanoidRootPart") or k.PrimaryPart
+			local kHum = k:FindFirstChildOfClass("Humanoid")
+			if kRoot and kHum and kHum.Health > 0 then
+				local dmg, kind = getKillerInfo(k)
+				local kFlat = Vector3.new(kRoot.AssemblyLinearVelocity.X, 0, kRoot.AssemblyLinearVelocity.Z)
+				local kSpd = kFlat.Magnitude
+				local kLook = Vector3.new(kRoot.CFrame.LookVector.X, 0, kRoot.CFrame.LookVector.Z)
+
+				for _, s in ipairs(survFolder:GetChildren()) do
+					local ok, sRoot, hp = oneHitInfo(s, activeChar, activeRoot, dmg, true)
+					if ok then
+						local toS = sRoot.Position - kRoot.Position
+						local flat, dist = Vector3.new(toS.X, 0, toS.Z), toS.Magnitude
+						local bonus = nil
+						if kind == "noli" and kSpd >= 48 and dist <= 38 and flat.Magnitude > 0.01 and kFlat.Unit:Dot(flat.Unit) >= 0.85 then
+							bonus = -200
+						elseif kind == "1x1x1x1" and kSpd <= 4 and dist <= 72 and flat.Magnitude > 0.01 and kLook.Magnitude > 0.01 and kLook.Unit:Dot(flat.Unit) >= 0.94 and isActionAnim(k) then
+							bonus = -100
+						elseif (kind == "nosferatu" or kind == "johndoe") and dist <= 22 then
+							local sHum = s:FindFirstChildOfClass("Humanoid")
+							if (sHum and sHum.WalkSpeed <= 3) or s:GetAttribute("Hooked") or s:GetAttribute("Trapped") then bonus = -150 end
+						elseif hp <= 8 and dist <= 32 and hasDoT(s) then
+							bonus = -50
+						end
+						if bonus and hasLOS(activeRoot.Position, sRoot.Position) then
+							local sc = scoreOf(s, hp, dist) + bonus
+							if sc < bestSc then bestSc, best = sc, s end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if not best and next(projectiles) then
+		for inst, d in pairs(projectiles) do
+			local p = d.part
+			if not inst.Parent or not p or not p.Parent then
+				projectiles[inst] = nil
+			else
+				local pos, vel = p.Position, p.AssemblyLinearVelocity
+				if vel.Magnitude < 2 then
+					vel = d.isNew and (p.CFrame.LookVector * 65) or ((pos - d.lastPos) / math.max(now - d.lastTime, 0.016))
+				end
+				d.lastPos, d.lastTime, d.isNew = pos, now, false
+				local spd = vel.Magnitude
+				for _, s in ipairs(survFolder:GetChildren()) do
+					local ok, sRoot, hp = oneHitInfo(s, activeChar, activeRoot, maxDmg, true)
+					if ok then
+						local sPos = sRoot.Position + sRoot.AssemblyLinearVelocity * ping
+						local toS = sPos - pos
+						local dist = toS.Magnitude
+						local hit = dist <= 7.5
+						if not hit and spd > 8 and dist <= 46 and dist > 0.01 and vel.Unit:Dot(toS.Unit) >= 0.78 then
+							local t = toS:Dot(vel) / (spd * spd)
+							hit = t >= 0 and t <= (0.45 + ping) and ((pos + vel * t) - sPos).Magnitude <= 6.5
+						end
+						if hit and hasLOS(activeRoot.Position, sRoot.Position) then
+							local sc = scoreOf(s, hp, dist)
+							if sc < bestSc then bestSc, best = sc, s end
+						end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function regProj(inst, isHB)
+	if unloaded or projectiles[inst] or not inst or not inst.Parent then return end
+	if isHB and activeChar and inst:IsDescendantOf(activeChar) then return end
+	if not isHB then
+		local low, hit = inst.Name:lower(), false
+		for i = 1, #PROJ_KEYS do if low:find(PROJ_KEYS[i], 1, true) then hit = true; break end end
+		if not hit then return end
+	end
+	local p = inst:IsA("BasePart") and inst or (inst:IsA("Model") and (inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)))
+	if p then projectiles[inst] = { part = p, lastPos = p.Position, lastTime = os.clock(), isNew = true } end
+end
+
+local function watchProjFolder(f, isHB)
+	if not f then return end
+	for _, c in ipairs(f:GetChildren()) do regProj(c, isHB) end
+	addConn(f.ChildAdded:Connect(function(c) regProj(c, isHB) end))
+	addConn(f.ChildRemoved:Connect(function(c) projectiles[c] = nil end))
+end
+
+local function watchSurvivor(s)
+	if unloaded or not s:IsA("Model") or survWatchers[s] then return end
+	local sc = {}
+	local function clean()
+		for i = 1, #sc do pcall(function() sc[i]:Disconnect() end) end
+		table.clear(sc); survWatchers[s] = nil
+	end
+	survWatchers[s] = clean
+	sc[1] = s:GetAttributeChangedSignal("Protected"):Connect(function() lastProt[s] = os.clock() end)
+	sc[2] = s.DescendantAdded:Connect(function(d)
+		if d:IsA("Sound") and curProt == s and tostring(d.SoundId or ""):match("%d+") == SHIELD_BREAK_ID then
+			savedCount += 1; blockedUntil = os.clock() + 1.2; curProt = nil; updateUI(getCooldown())
+		end
+	end)
+	sc[3] = s.AncestryChanged:Connect(function(_, p) if not p then clean() end end)
+end
+
+local function watchKiller(k)
+	if unloaded or not k:IsA("Model") or killerWatchers[k] then return end
+	local kc, hooked = {}, {}
+	local function clean()
+		for i = 1, #kc do pcall(function() kc[i]:Disconnect() end) end
+		table.clear(kc); killerWatchers[k] = nil
+	end
+	killerWatchers[k] = clean
+	local hum = k:FindFirstChildOfClass("Humanoid") or k:WaitForChild("Humanoid", 5)
+	if not hum or unloaded then clean(); return end
+	local anim = hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 3)
+	if anim then
+		kc[#kc + 1] = anim.AnimationPlayed:Connect(function(tr)
+			local id = tr and tr.Animation and tostring(tr.Animation.AnimationId or ""):match("%d+")
+			if id and ATTACK_ANIMS[id] then registerAttack(k, tr) end
+		end)
+	end
+	local function hookS(s)
+		if hooked[s] then return end
+		local sid = tostring(s.SoundId or ""):match("%d+")
+		if sid and ATTACK_SOUNDS[sid] then
+			hooked[s] = true
+			kc[#kc + 1] = s.Played:Connect(function() registerAttack(k, nil) end)
+		end
+	end
+	for _, d in ipairs(k:GetDescendants()) do if d:IsA("Sound") then hookS(d) end end
+	kc[#kc + 1] = k.DescendantAdded:Connect(function(d) if d:IsA("Sound") then hookS(d) end end)
+	kc[#kc + 1] = k.AncestryChanged:Connect(function(_, p) if not p then clean() end end)
+end
+
+local function bindPlayersFolder(pf)
+	local function subBind(sub)
+		if sub.Name == "Killers" then
+			killFolder = sub
+			for _, k in ipairs(sub:GetChildren()) do task.spawn(watchKiller, k) end
+			addConn(sub.ChildAdded:Connect(function(k) task.spawn(watchKiller, k) end))
+		elseif sub.Name == "Survivors" then
+			survFolder = sub
+			for _, s in ipairs(sub:GetChildren()) do watchSurvivor(s) end
+			addConn(sub.ChildAdded:Connect(watchSurvivor))
+		end
+	end
+	for _, sub in ipairs(pf:GetChildren()) do subBind(sub) end
+	addConn(pf.ChildAdded:Connect(subBind))
+end
+
+local function bindMap(m)
+	watchProjFolder(m:FindFirstChild("Ingame"), false)
+	addConn(m.ChildAdded:Connect(function(c) if c.Name == "Ingame" then watchProjFolder(c, false) end end))
+end
+
+if Workspace:FindFirstChild("Players") then bindPlayersFolder(Workspace.Players) end
+if Workspace:FindFirstChild("Map") then bindMap(Workspace.Map) end
+watchProjFolder(Workspace:FindFirstChild("Hitboxes"), true)
+addConn(Workspace.ChildAdded:Connect(function(c)
+	if c.Name == "Players" then bindPlayersFolder(c)
+	elseif c.Name == "Map" then bindMap(c)
+	elseif c.Name == "Hitboxes" then watchProjFolder(c, true) end
+end))
+
+local function stopHB()
+	if hbConn then hbConn:Disconnect(); hbConn = nil end
+	table.clear(pendingAttacks); clearESP(); sg.Enabled = false
+end
+
+local function startHB()
+	if hbConn or unloaded then return end
+	sg.Enabled = true
+	updateUI(getCooldown())
+	local acc, espAcc, elig = 0, 0, 0
+	hbConn = RunService.Heartbeat:Connect(function(dt)
+		acc += dt; espAcc += dt
+		if acc < 0.03 then return end
+		acc = 0
+		if unloaded or not activeChar or not activeRoot or not activeHum or activeHum.Health <= 0 or not isLocalDusekkar(activeChar) then
+			activeChar, activeRoot, activeHum = nil, nil, nil; stopHB(); return
+		end
+		local now = os.clock()
+		updateUI(getCooldown())
+		if pendingCast and (now - pendingCast.at) > 1.2 then pendingCast, nextCastAt = nil, now + 0.45 end
+		if not survFolder or not killFolder then return end
+
+		local maxDmg = 0
+		for _, k in ipairs(killFolder:GetChildren()) do
+			local kh = k:FindFirstChildOfClass("Humanoid")
+			if kh and kh.Health > 0 then
+				local d = getKillerInfo(k)
+				if d > maxDmg then maxDmg = d end
+			end
+		end
+		if espAcc >= (dt > 0.035 and 0.45 or 0.2) then
+			espAcc = 0; elig = updateESP(activeChar, activeRoot, maxDmg)
+		end
+		if not enabled then table.clear(pendingAttacks); return end
+		local ping = getPing()
+		processAttacks(now, ping)
+		if maxDmg > 0 and elig > 0 and canCast(now) then
+			local target = scanThreats(now, ping, maxDmg)
+			if target then castProtect(target) end
+		end
+	end)
+end
+
+local function syncChar(char)
+	if charAttrConn then charAttrConn:Disconnect(); charAttrConn = nil end
+	if charAncConn then charAncConn:Disconnect(); charAncConn = nil end
+	activeChar, activeRoot, activeHum, pendingCast, curProt = nil, nil, nil, nil, nil
+	stopHB()
+	if unloaded or not char then return end
+	local function check()
+		if unloaded or char ~= lp.Character then return end
+		if isLocalDusekkar(char) then
+			activeChar, activeRoot, activeHum = char, char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart, char:FindFirstChildOfClass("Humanoid")
+			bindGet(origGet)
+			task.delay(0.6, function() if not unloaded and activeChar == char then bindGet(origGet) end end)
+			if not charAttrConn then
+				charAttrConn = char:GetAttributeChangedSignal("Protecting"):Connect(function()
+					if char:GetAttribute("Protecting") then
+						cdUntil = os.clock() + 35
+						if pendingCast then
+							lastProt[pendingCast.target], curProt, flashUntil, pendingCast = os.clock(), pendingCast.target, os.clock() + 0.55, nil
+							updateUI(getCooldown())
+						end
+					else
+						task.delay(0.3, function() if not char:GetAttribute("Protecting") then curProt = nil end end)
+					end
+				end)
+			end
+			startHB()
+		elseif activeChar == char then
+			activeChar, activeRoot, activeHum = nil, nil, nil; stopHB()
+		end
+	end
+	task.delay(0.2, check)
+	charAncConn = char.AncestryChanged:Connect(function() if char == lp.Character then check() end end)
+end
+
+addConn(lp.CharacterAdded:Connect(syncChar))
+if lp.Character then syncChar(lp.Character) end
+
+local drag, moved, dInp, dStart, sPos = false, false, nil, nil, nil
+addConn(btn.InputBegan:Connect(function(i)
+	if not activeChar then return end
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		drag, moved, dInp, dStart, sPos = true, false, i, i.Position, btn.Position
+	end
+end))
+addConn(UserInputService.InputChanged:Connect(function(i)
+	if not drag or (i ~= dInp and i.UserInputType ~= Enum.UserInputType.MouseMovement) then return end
+	local d = i.Position - dStart
+	if d.Magnitude > 8 then moved = true end
+	if moved then btn.Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + d.X, sPos.Y.Scale, sPos.Y.Offset + d.Y) end
+end))
+addConn(UserInputService.InputEnded:Connect(function(i)
+	if not drag or (i ~= dInp and i.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
+	drag, dInp = false, nil
+	if not moved and activeChar then
+		enabled = not enabled
+		if not enabled then clearESP(); table.clear(pendingAttacks) end
+		updateUI(getCooldown())
+	end
+end))
+
+env.__DUSEKKAR_AP_UNLOAD = function()
+	if unloaded then return end
+	unloaded = true
+	stopHB()
+	if charAttrConn then charAttrConn:Disconnect(); charAttrConn = nil end
+	if charAncConn then charAncConn:Disconnect(); charAncConn = nil end
+	for i = 1, #conns do pcall(function() conns[i]:Disconnect() end) end
+	table.clear(conns)
+	for _, fn in pairs(killerWatchers) do pcall(fn) end
+	for _, fn in pairs(survWatchers) do pcall(fn) end
+	table.clear(killerWatchers); table.clear(survWatchers); table.clear(projectiles)
+	if sg then pcall(function() sg:Destroy() end) end
+	if Network and origSetConn and origGet then pcall(origSetConn, Network, getConnName, "REMOTE_FUNCTION", origGet) end
+end
